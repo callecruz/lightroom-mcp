@@ -11,6 +11,7 @@ local PhotoLookup = require 'PhotoLookup'
 local Log = require 'Log'
 local ExportPresets = require 'ExportPresets'
 local ExportSettings = require 'ExportSettings'
+local Watermarks = require 'Watermarks'
 
 local ExportHandler = {}
 
@@ -170,6 +171,44 @@ local function settingsForPhoto(baseSettings, photo, index, total)
     return settings
 end
 
+-- Ids Lightroom writes for its built-in watermarks start with "<" (no file).
+local function isBuiltInWatermarkId(id)
+    return type(id) == "string" and id:sub(1, 1) == "<"
+end
+
+-- Applies the watermark argument, or checks a watermark id passed in settings.
+-- Lightroom silently exports without a watermark when the id matches none, so
+-- an unknown id is refused before anything is exported. Returns the watermark
+-- used (name, id) or nil.
+local function applyWatermark(exportSettings, args)
+    local watermark = args.watermark
+    if watermark == false then
+        exportSettings.LR_useWatermark = false
+        return nil
+    end
+    if watermark ~= nil then
+        if type(watermark) ~= "string" then
+            error("watermark must be a watermark name, id or file from list_watermarks, or false", 0)
+        end
+        local entry = Watermarks.resolve(watermark)
+        exportSettings.LR_useWatermark = true
+        exportSettings.LR_watermarking_id = entry.id
+        return { name = entry.name, id = entry.id }
+    end
+    local settings = type(args.settings) == "table" and args.settings or {}
+    if settings.useWatermark == nil and settings.watermarking_id == nil then return nil end
+    if not exportSettings.LR_useWatermark then return nil end
+    local id = exportSettings.LR_watermarking_id
+    if id == nil then
+        error("settings.useWatermark needs a watermark: pass watermark or settings.watermarking_id", 0)
+    end
+    if isBuiltInWatermarkId(id) then return { id = id } end
+    for _, entry in ipairs(Watermarks.list()) do
+        if entry.usable and entry.id == id then return { name = entry.name, id = id } end
+    end
+    error("settings.watermarking_id '" .. tostring(id) .. "' matches no watermark (use list_watermarks)", 0)
+end
+
 local function runExport(args, context, run)
     if not args.photo_ids or #args.photo_ids == 0 then
         error("photo_ids is required")
@@ -221,6 +260,7 @@ local function runExport(args, context, run)
         end
     end
     exportSettings.LR_collisionHandling = COLLISION_HANDLING[collisionHandling]
+    local watermarkUsed = applyWatermark(exportSettings, args)
 
     applySizeLimit(exportSettings, args)
 
@@ -385,6 +425,7 @@ local function runExport(args, context, run)
         preset = preset and {
             name = preset.name, folder = preset.folder, scope = preset.scope, file = preset.file,
         } or nil,
+        watermark = watermarkUsed,
     }
 end
 
@@ -422,6 +463,18 @@ function ExportHandler.listExportPresets(args)
     return {
         presets = presets,
         count = #presets,
+    }
+end
+
+-- Lists the watermarks saved in Lightroom (Edit Watermarks), with the id that
+-- export_photos needs, so an export can name one.
+function ExportHandler.listWatermarks(args)
+    args = args or {}
+    if type(args) ~= "table" then error("arguments must be an object", 0) end
+    local watermarks = Watermarks.list()
+    return {
+        watermarks = watermarks,
+        count = #watermarks,
     }
 end
 

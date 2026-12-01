@@ -172,6 +172,7 @@ local function setup(opts)
         end,
     })
     package.loaded.ExportPresets = nil
+    package.loaded.Watermarks = nil
     package.loaded.HandlerExport = nil
     return require 'ExportPresets', require 'HandlerExport', exportSessionCalls
 end
@@ -884,5 +885,178 @@ describe("HandlerExport.exportPhotos with photos_per_session", function()
                 Handler.exportPhotos({ photo_ids = { "1" }, destination = "/out", photos_per_session = n })
             end, "photos_per_session must be a whole number from 1 to 50")
         end
+    end)
+end)
+
+-- Trimmed from real Lightroom watermark presets.
+local WM_RAW = [[
+s = {
+	id = "A0FB077F-BD0D-45B1-8AA4-56DAAC923A99",
+	internalName = "Raw Data - Do Not Publish - klein unten",
+	title = "Raw Data - Do Not Publish - klein unten",
+	type = "WatermarkingPreset",
+	value = {
+		items = {
+			{
+				anchor = "bottom",
+				kind = "text",
+				opacity = 0.59859375,
+				sizeKind = "relative",
+				text = "Raw Data - Do Not Publish",
+				textFontName = "MyriadWebPro",
+			},
+		},
+	},
+	version = 0,
+}
+]]
+
+local WM_LOGO = [[
+s = {
+	id = "7F6FC496-2503-4459-B9AB-0A683667B877",
+	internalName = "Logo",
+	title = "Logo",
+	type = "WatermarkingPreset",
+	value = {
+		items = {
+			{
+				anchor = "center",
+				imagePath = "/Users/someone/logo.png",
+				kind = "image",
+				opacity = 1,
+				text = "ignored for an image",
+			},
+		},
+	},
+	version = 0,
+}
+]]
+
+local WM_ROOT = "/appdata/Adobe/Lightroom/Watermarks"
+local WM_CATALOG_ROOT = "/cat/Lightroom Settings/Watermarks"
+
+local function watermarkFiles(extra)
+    local files = defaultFiles()
+    files[WM_ROOT .. "/Raw Data - Do Not Publish - klein unten.lrtemplate"] = WM_RAW
+    files[WM_ROOT .. "/Logo.lrtemplate"] = WM_LOGO
+    files[WM_ROOT .. "/readme.txt"] = "not a watermark"
+    files[WM_ROOT .. "/Broken.lrtemplate"] = "s = {"
+    for k, v in pairs(extra or {}) do files[k] = v end
+    return files
+end
+
+local function wmByName(list, name)
+    for _, entry in ipairs(list) do
+        if entry.name == name then return entry end
+    end
+    return nil
+end
+
+describe("HandlerExport.listWatermarks", function()
+    it("lists every watermark with its id and what it shows", function()
+        local _, Handler = setup({ files = watermarkFiles() })
+        local r = Handler.listWatermarks({})
+        assert.are.equal(3, r.count)
+        local raw = wmByName(r.watermarks, "Raw Data - Do Not Publish - klein unten")
+        assert.are.equal("A0FB077F-BD0D-45B1-8AA4-56DAAC923A99", raw.id)
+        assert.are.equal("user", raw.scope)
+        assert.is_true(raw.usable)
+        assert.are.equal("text", raw.kind)
+        assert.are.equal("Raw Data - Do Not Publish", raw.text)
+        assert.are.equal("bottom", raw.anchor)
+        assert.are.equal(60, raw.opacity)
+        local logo = wmByName(r.watermarks, "Logo")
+        assert.are.equal("image", logo.kind)
+        assert.are.equal("/Users/someone/logo.png", logo.image_path)
+        assert.is_nil(logo.text)
+        local broken = wmByName(r.watermarks, "Broken")
+        assert.is_false(broken.usable)
+        assert.truthy(broken.unusable_reason:find("could not read watermark", 1, true))
+    end)
+
+    it("includes watermarks stored with the catalog after the user's", function()
+        local files = watermarkFiles({ [WM_CATALOG_ROOT .. "/Cat.lrtemplate"] =
+            's = { id = "CAT-1", title = "Cat", type = "WatermarkingPreset", value = { items = {} } }' })
+        local _, Handler = setup({ files = files })
+        local list = Handler.listWatermarks({}).watermarks
+        assert.are.equal("catalog", list[#list].scope)
+        assert.are.equal("CAT-1", list[#list].id)
+    end)
+
+    it("returns an empty list without a Watermarks folder", function()
+        local _, Handler = setup()
+        assert.are.equal(0, Handler.listWatermarks({}).count)
+    end)
+
+    it("does not take an export preset for a watermark", function()
+        local files = watermarkFiles({ [WM_ROOT .. "/Odd.lrtemplate"] = 's = { id = "X", title = "Odd", type = "Export", value = {} }' })
+        local _, Handler = setup({ files = files })
+        local odd = wmByName(Handler.listWatermarks({}).watermarks, "Odd")
+        assert.is_false(odd.usable)
+        assert.are.equal("not a watermark", odd.unusable_reason)
+    end)
+end)
+
+describe("HandlerExport.exportPhotos with watermark", function()
+    local function photo() return helper.fakePhoto({ id = "1", path = "/1.jpg" }) end
+
+    it("stamps the named watermark and reports it", function()
+        local _, Handler, calls = setup({ files = watermarkFiles(), photos = { photo() } })
+        local r = Handler.exportPhotos({ photo_ids = { "1" }, destination = "/out",
+            export_preset = "BlueSky", watermark = "raw data - do not publish - klein unten" })
+        local s = calls[1].exportSettings
+        assert.is_true(s.LR_useWatermark)
+        assert.are.equal("A0FB077F-BD0D-45B1-8AA4-56DAAC923A99", s.LR_watermarking_id)
+        assert.are.same({ name = "Raw Data - Do Not Publish - klein unten",
+            id = "A0FB077F-BD0D-45B1-8AA4-56DAAC923A99" }, r.watermark)
+    end)
+
+    it("finds a watermark by id or file name without a preset", function()
+        local _, Handler, calls = setup({ files = watermarkFiles(), photos = { photo() } })
+        Handler.exportPhotos({ photo_ids = { "1" }, destination = "/out", watermark = "7F6FC496-2503-4459-B9AB-0A683667B877" })
+        Handler.exportPhotos({ photo_ids = { "1" }, destination = "/out", watermark = "Logo.lrtemplate" })
+        assert.are.equal("7F6FC496-2503-4459-B9AB-0A683667B877", calls[1].exportSettings.LR_watermarking_id)
+        assert.are.equal("7F6FC496-2503-4459-B9AB-0A683667B877", calls[2].exportSettings.LR_watermarking_id)
+    end)
+
+    it("turns off a preset's watermark with false", function()
+        local files = watermarkFiles({ [ROOT .. "/F/Marked.lrtemplate"] =
+            's = { title = "Marked", type = "Export", value = { format = "JPEG", useWatermark = true, watermarking_id = "7F6FC496-2503-4459-B9AB-0A683667B877" } }' })
+        local _, Handler, calls = setup({ files = files, photos = { photo() } })
+        local r = Handler.exportPhotos({ photo_ids = { "1" }, destination = "/out", export_preset = "Marked", watermark = false })
+        assert.is_false(calls[1].exportSettings.LR_useWatermark)
+        assert.is_nil(r.watermark)
+    end)
+
+    it("checks a watermark id passed in settings", function()
+        local _, Handler, calls = setup({ files = watermarkFiles(), photos = { photo() } })
+        local r = Handler.exportPhotos({ photo_ids = { "1" }, destination = "/out",
+            settings = { useWatermark = true, watermarking_id = "7F6FC496-2503-4459-B9AB-0A683667B877" } })
+        assert.are.equal("Logo", r.watermark.name)
+        assert.has_error(function()
+            Handler.exportPhotos({ photo_ids = { "1" }, destination = "/out",
+                settings = { useWatermark = true, watermarking_id = "NOPE" } })
+        end, "settings.watermarking_id 'NOPE' matches no watermark (use list_watermarks)")
+        assert.has_error(function()
+            Handler.exportPhotos({ photo_ids = { "1" }, destination = "/out", settings = { useWatermark = true } })
+        end, "settings.useWatermark needs a watermark: pass watermark or settings.watermarking_id")
+        assert.are.equal(1, #calls)
+    end)
+
+    it("refuses an unknown, ambiguous or conflicting watermark before exporting", function()
+        local files = watermarkFiles({ [WM_CATALOG_ROOT .. "/Logo.lrtemplate"] = WM_LOGO })
+        local _, Handler, calls = setup({ files = files, photos = { photo() } })
+        local function refuses(extra, message)
+            local args = { photo_ids = { "1" }, destination = "/new" }
+            for k, v in pairs(extra) do args[k] = v end
+            assert.has_error(function() Handler.exportPhotos(args) end, message)
+        end
+        refuses({ watermark = "Nope" }, "Watermark not found: 'Nope' (use list_watermarks)")
+        refuses({ watermark = "Broken" }, "Watermark 'Broken' cannot be used: could not read watermark: unexpected '' at line 1")
+        refuses({ watermark = "  " }, "watermark must be a non-empty string")
+        refuses({ watermark = true }, "watermark must be a watermark name, id or file from list_watermarks, or false")
+        refuses({ watermark = "Logo", settings = { useWatermark = true } }, "Pass watermark or settings.useWatermark, not both")
+        assert.has_error(function() Handler.exportPhotos({ photo_ids = { "1" }, destination = "/new", watermark = "Logo" }) end)
+        assert.are.equal(0, #calls)
     end)
 end)

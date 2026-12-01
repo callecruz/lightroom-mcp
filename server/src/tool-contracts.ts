@@ -1273,7 +1273,7 @@ export const TOOL_CONTRACTS: ToolContract[] = [
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
     luaHandler: "HandlerExport.exportPhotos",
     description:
-      "Export photos, optionally with a saved export preset; format/quality/width/height override only those preset settings, and settings overrides any other listed export-dialog value. Skips the preset's collision prompt and after-export action. A photo with outdated AI settings can open Lightroom's AI Updates dialog, which blocks until dismissed. Returns success, exported and skipped counts, failed, missing IDs, destination, preset, complete and remaining_ids to retry.",
+      "Export photos, optionally with a saved export preset; format/quality/width/height override only those preset settings, and settings overrides any other listed export-dialog value. Skips the preset's collision prompt and after-export action. A photo with outdated AI settings can open Lightroom's AI Updates dialog, which blocks until dismissed. Returns success, exported and skipped counts, failed, missing IDs, destination, preset, watermark, complete and remaining_ids to retry.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -1319,6 +1319,11 @@ export const TOOL_CONTRACTS: ToolContract[] = [
           maximum: 50,
           description: "Photos Lightroom renders together (default 1); more is faster but cancel waits for the group",
         },
+        watermark: {
+          type: ["string", "boolean"],
+          description:
+            "Watermark name or id (list_watermarks); false turns off the preset's. Not with settings.useWatermark/watermarking_id",
+        },
         settings: {
           type: "object",
           minProperties: 1,
@@ -1330,6 +1335,20 @@ export const TOOL_CONTRACTS: ToolContract[] = [
       },
       required: ["photo_ids"],
       anyOf: [{ required: ["destination"] }, { required: ["export_preset"] }],
+    },
+  },
+  {
+    name: "list_watermarks",
+    toolset: "core",
+    title: "List watermarks",
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    luaHandler: "HandlerExport.listWatermarks",
+    description:
+      "List saved watermarks (name, id, kind, text, anchor, opacity) for export_photos watermark.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {},
     },
   },
   {

@@ -160,11 +160,12 @@ ExportSettings.CONFLICTS = {
         "size_megapixels", "size_percentage", "size_doNotEnlarge" },
 }
 ExportSettings.CONFLICTS.height = ExportSettings.CONFLICTS.width
+ExportSettings.CONFLICTS.watermark = { "useWatermark", "watermarking_id" }
 
 -- Refuses an argument that a settings key would contradict.
 function ExportSettings.requireNoConflict(args)
     if type(args.settings) ~= "table" then return end
-    for _, argument in ipairs({ "format", "quality", "width", "height" }) do
+    for _, argument in ipairs({ "format", "quality", "width", "height", "watermark" }) do
         if args[argument] ~= nil then
             for _, key in ipairs(ExportSettings.CONFLICTS[argument]) do
                 if args.settings[key] ~= nil then

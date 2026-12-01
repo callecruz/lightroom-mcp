@@ -9,9 +9,9 @@ const TOOLS_LIST_SIZE_BUDGETS = [
   { toolsets: [], write: 12, readOnly: 12 },
   { toolsets: ['core'], write: 38_000, readOnly: 16_000 },
   { toolsets: ['develop'], write: 27_000, readOnly: 7_000 },
-  { toolsets: ['core', 'develop'], write: 64_000, readOnly: 22_000 },
+  { toolsets: ['core', 'develop'], write: 64_500, readOnly: 22_000 },
   { toolsets: ['masks'], write: 45_000, readOnly: 4_000 },
-  { toolsets: ['core', 'masks'], write: 81_000, readOnly: 18_000 },
+  { toolsets: ['core', 'masks'], write: 81_500, readOnly: 18_000 },
   { toolsets: ['develop', 'masks'], write: 71_000, readOnly: 10_000 },
   { toolsets: ['core', 'develop', 'masks'], write: 107_500, readOnly: 24_000 },
 ] satisfies Array<{ toolsets: Toolset[]; write: number; readOnly: number }>;

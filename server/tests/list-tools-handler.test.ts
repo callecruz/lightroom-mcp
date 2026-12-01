@@ -48,6 +48,7 @@ const EXPECTED_TOOL_NAMES = [
   'export_photos',
   'export_photo_metadata',
   'list_export_presets',
+  'list_watermarks',
   'list_develop_presets',
   'get_develop_preset',
   'compare_develop_presets',
@@ -107,8 +108,8 @@ describe('TOOL_DEFINITIONS', () => {
     }
   });
 
-  it('contains exactly 72 tools', () => {
-    expect(TOOL_DEFINITIONS).toHaveLength(72);
+  it('contains exactly 73 tools', () => {
+    expect(TOOL_DEFINITIONS).toHaveLength(73);
   });
 
   it('replaces the separate rating and flag tools', () => {
@@ -326,6 +327,7 @@ describe('tool required fields', () => {
     'list_collections',
     'list_keywords',
     'list_export_presets',
+    'list_watermarks',
     'list_develop_presets',
     'get_develop_preset',
     'delete_masks',
@@ -765,6 +767,17 @@ describe('export settings schema', () => {
     expect(validateToolArgs('export_photos', { ...base, settings: { format: 'jpeg' } })).toContain('settings.format');
     expect(validateToolArgs('export_photos', { ...base, settings: { tokens: 'a\nb' } })).toContain('settings.tokens');
     expect(validateToolArgs('export_photos', { ...base, settings: {} })).not.toBeNull();
+  });
+
+  it('accepts a watermark name or false on export_photos', () => {
+    expect(validateToolArgs('export_photos', { photo_ids: [1], destination: '/out', watermark: 'Vorschau' })).toBeNull();
+    expect(validateToolArgs('export_photos', { photo_ids: [1], destination: '/out', watermark: false })).toBeNull();
+    expect(validateToolArgs('export_photos', { photo_ids: [1], destination: '/out', watermark: 3 })).not.toBeNull();
+  });
+
+  it('takes no arguments on list_watermarks', () => {
+    expect(validateToolArgs('list_watermarks', {})).toBeNull();
+    expect(validateToolArgs('list_watermarks', { folder: 'x' })).not.toBeNull();
   });
 
   it('accepts include_settings on list_export_presets', () => {

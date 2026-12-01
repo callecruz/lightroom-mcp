@@ -239,7 +239,9 @@ local function readPresetSource(source)
     error(result, 0)
 end
 
-local function presetRoots()
+-- Where Lightroom keeps one kind of preset (subfolder "Export Presets",
+-- "Watermarks", ...): the user's Lightroom folder, then beside the catalog.
+local function templateRoots(subfolder)
     local roots = {}
     local ok, appData = pcall(LrPathUtils.getStandardFilePath, "appData")
     if ok and type(appData) == "string" and appData ~= "" then
@@ -249,15 +251,19 @@ local function presetRoots()
         if LrPathUtils.leafName(appData) ~= "Lightroom" then
             lightroomDir = LrPathUtils.child(LrPathUtils.child(appData, "Adobe"), "Lightroom")
         end
-        table.insert(roots, { scope = "user", path = LrPathUtils.child(lightroomDir, "Export Presets") })
+        table.insert(roots, { scope = "user", path = LrPathUtils.child(lightroomDir, subfolder) })
     end
     -- "Store presets with this catalog" keeps them beside the catalog file.
     local catalogOk, catalogPath = pcall(function() return LrApplication.activeCatalog():getPath() end)
     if catalogOk and type(catalogPath) == "string" and catalogPath ~= "" then
         local settingsDir = LrPathUtils.child(LrPathUtils.parent(catalogPath), "Lightroom Settings")
-        table.insert(roots, { scope = "catalog", path = LrPathUtils.child(settingsDir, "Export Presets") })
+        table.insert(roots, { scope = "catalog", path = LrPathUtils.child(settingsDir, subfolder) })
     end
     return roots
+end
+
+local function presetRoots()
+    return templateRoots("Export Presets")
 end
 
 local function readFile(path)
@@ -547,6 +553,11 @@ function ExportPresets.resolve(name, folder)
 end
 
 ExportPresets.FIXED_DESTINATION_TYPES = FIXED_DESTINATION_TYPES
+-- Shared with Watermarks.lua, which reads the same .lrtemplate format.
+ExportPresets.templateRoots = templateRoots
+ExportPresets.parseTemplate = readPresetSource
+ExportPresets.readFile = readFile
+ExportPresets.folded = folded
 ExportPresets.specificFolderPath = specificFolderPath
 -- Exposed for the specs.
 ExportPresets._parse = readPresetSource
