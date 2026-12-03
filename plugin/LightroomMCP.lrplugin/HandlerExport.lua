@@ -2,7 +2,9 @@ local LrApplication = import 'LrApplication'
 local LrDate = import 'LrDate'
 local LrExportSession = import 'LrExportSession'
 local LrFileUtils = import 'LrFileUtils'
+local LrFunctionContext = import 'LrFunctionContext'
 local LrPathUtils = import 'LrPathUtils'
+local LrProgressScope = import 'LrProgressScope'
 local LrTasks = import 'LrTasks'
 
 local JSON = require 'JSON'
@@ -209,7 +211,10 @@ local function applyWatermark(exportSettings, args)
     error("settings.watermarking_id '" .. tostring(id) .. "' matches no watermark (use list_watermarks)", 0)
 end
 
-local function runExport(args, context, run)
+-- Checks every argument, resolves the photos and builds the export settings,
+-- then creates the destination folder. Shared by the per-group export and the
+-- background export.
+local function prepareExport(args)
     if not args.photo_ids or #args.photo_ids == 0 then
         error("photo_ids is required")
     end
@@ -263,6 +268,24 @@ local function runExport(args, context, run)
     local watermarkUsed = applyWatermark(exportSettings, args)
 
     applySizeLimit(exportSettings, args)
+
+    -- One session per photo by default, so a batch can be cancelled between
+    -- photos. photos_per_session > 1 hands Lightroom several photos at once,
+    -- which it renders in parallel; cancelling then waits for the running
+    -- group. A size Lightroom cannot apply to a whole session (percentage,
+    -- fractional megapixels) keeps one photo per session.
+    local perSession = 1
+    if args.photos_per_session ~= nil then
+        if args.background then
+            error("photos_per_session does not apply with background: Lightroom exports all photos in one session", 0)
+        end
+        local n = args.photos_per_session
+        if type(n) ~= "number" or n ~= math.floor(n) or n < 1 or n > MAX_PHOTOS_PER_SESSION then
+            error("photos_per_session must be a whole number from 1 to " .. MAX_PHOTOS_PER_SESSION)
+        end
+        perSession = n
+    end
+    if needsProportionalSize(exportSettings) then perSession = 1 end
 
     local catalog = LrApplication.activeCatalog()
 
@@ -320,21 +343,58 @@ local function runExport(args, context, run)
         destination = presetFolder or exportSettings.LR_export_destinationType
     end
 
-    -- One session per photo by default, so a batch can be cancelled between
-    -- photos. photos_per_session > 1 hands Lightroom several photos at once,
-    -- which it renders in parallel; cancelling then waits for the running
-    -- group. A size Lightroom cannot apply to a whole session (percentage,
-    -- fractional megapixels) keeps one photo per session.
-    local perSession = 1
-    if args.photos_per_session ~= nil then
-        local n = args.photos_per_session
-        if type(n) ~= "number" or n ~= math.floor(n) or n < 1 or n > MAX_PHOTOS_PER_SESSION then
-            error("photos_per_session must be a whole number from 1 to " .. MAX_PHOTOS_PER_SESSION)
+    return {
+        photos = photosToExport,
+        missingIds = missingIds,
+        exportSettings = exportSettings,
+        destination = destination,
+        preset = preset,
+        watermark = watermarkUsed,
+        collisionHandling = collisionHandling,
+        perSession = perSession,
+        renumber = preset ~= nil or extraSettings ~= nil,
+    }
+end
+
+local function presetSummary(preset)
+    if not preset then return nil end
+    return { name = preset.name, folder = preset.folder, scope = preset.scope, file = preset.file }
+end
+
+-- Reads a session's renditions in order and calls record(key, ok, reason, path) for
+-- each. Returns the set of photo ids Lightroom made a rendition for; a photo
+-- without one was skipped (on_existing skip) or not rendered.
+local function readRenditions(exportSession, group, renditionParams, record)
+    local inGroup = {}
+    for _, groupPhoto in ipairs(group) do inGroup[groupPhoto] = true end
+    local rendered = {}
+    local renditionIndex = 0
+    for _, rendition in exportSession:renditions(renditionParams) do
+        renditionIndex = renditionIndex + 1
+        -- Renditions come in the session's photo order; rendition.photo
+        -- names the photo when Lightroom provides it.
+        local renditionPhoto = rendition.photo
+        if not inGroup[renditionPhoto] then renditionPhoto = group[renditionIndex] or group[1] end
+        local key = tostring(renditionPhoto.localIdentifier)
+        rendered[key] = true
+        local ok, pathOrMessage = rendition:waitForRender()
+        if ok and LrFileUtils.exists(pathOrMessage) then
+            record(key, true, nil, pathOrMessage)
+        else
+            record(key, false, ok and "Lightroom wrote no file" or tostring(pathOrMessage))
         end
-        perSession = n
     end
-    if needsProportionalSize(exportSettings) then perSession = 1 end
-    local renumber = preset ~= nil or extraSettings ~= nil
+    return rendered
+end
+
+local function runExport(args, context, run)
+    local prep = prepareExport(args)
+    local photosToExport = prep.photos
+    local exportSettings = prep.exportSettings
+    local collisionHandling = prep.collisionHandling
+    local destination = prep.destination
+    local perSession = prep.perSession
+    local renumber = prep.renumber
 
     local exportedCount = 0
     local skippedCount = 0
@@ -367,29 +427,14 @@ local function runExport(args, context, run)
                 exportSettings = groupSettings,
             }
             exportSession:doExportOnCurrentTask()
-            local inGroup = {}
-            for _, groupPhoto in ipairs(group) do inGroup[groupPhoto] = true end
-            local rendered = {}
-            local renditionIndex = 0
-            for _, rendition in exportSession:renditions() do
-                renditionIndex = renditionIndex + 1
-                -- Renditions come in the session's photo order; rendition.photo
-                -- names the photo when Lightroom provides it.
-                local renditionPhoto = rendition.photo
-                if not inGroup[renditionPhoto] then renditionPhoto = group[renditionIndex] or group[1] end
-                local key = tostring(renditionPhoto.localIdentifier)
-                rendered[key] = true
-                local ok, pathOrMessage = rendition:waitForRender()
-                if ok and LrFileUtils.exists(pathOrMessage) then
+            local rendered = readRenditions(exportSession, group, nil, function(key, ok, reason)
+                if ok then
                     exportedCount = exportedCount + 1
                     if context and #group > 1 then context:report(exportedCount, #photosToExport, name) end
                 else
-                    failed[#failed + 1] = {
-                        id = key,
-                        reason = ok and "Lightroom wrote no file" or tostring(pathOrMessage),
-                    }
+                    failed[#failed + 1] = { id = key, reason = reason }
                 end
-            end
+            end)
             for _, groupPhoto in ipairs(group) do
                 local key = tostring(groupPhoto.localIdentifier)
                 if not rendered[key] then
@@ -418,14 +463,12 @@ local function runExport(args, context, run)
         exported = exportedCount,
         skipped = skippedCount,
         failed = #failed > 0 and failed or nil,
-        missing = missingIds,
+        missing = prep.missingIds,
         complete = #remainingIds == 0,
         remaining_ids = #remainingIds > 0 and remainingIds or nil,
         destination = destination,
-        preset = preset and {
-            name = preset.name, folder = preset.folder, scope = preset.scope, file = preset.file,
-        } or nil,
-        watermark = watermarkUsed,
+        preset = presetSummary(prep.preset),
+        watermark = prep.watermark,
     }
 end
 
@@ -435,17 +478,282 @@ local currentRun = nil
 -- that one call would refuse every later export until the plug-in reloads.
 local STALE_PHOTO_SECONDS = 300
 
+-- Background exports, newest last. Kept in memory only: a plug-in reload or a
+-- Lightroom restart forgets them (the files on disk stay).
+local jobs = {}
+local jobOrder = {}
+local MAX_KEPT_JOBS = 20
+local jobCounter = 0
+
+local function copyList(list)
+    if #list == 0 then return nil end
+    local copy = {}
+    for i, value in ipairs(list) do copy[i] = value end
+    return copy
+end
+
+-- What get_export_status and cancel_export report about a job.
+local function jobStatus(job)
+    local now = LrDate.currentTime()
+    local finishedAt = job.finishedAt or now
+    local success
+    if job.state ~= "running" then success = #job.failed == 0 and job.error == nil end
+    return {
+        job_id = job.id,
+        state = job.state,
+        running = job.state == "running",
+        total = job.total,
+        exported = job.exported,
+        skipped = job.skipped,
+        failed = copyList(job.failed),
+        missing = job.missing,
+        remaining_ids = copyList(job.remaining),
+        last_file = job.lastFile,
+        elapsed_seconds = math.floor(finishedAt - job.startedAt + 0.5),
+        -- Seconds since a photo last finished while the job runs. A large value
+        -- usually means a Lightroom dialog (AI Updates Recommended) waits for a click.
+        seconds_since_progress = job.state == "running"
+            and math.floor(now - job.lastProgressAt + 0.5) or nil,
+        cancel_requested = job.cancelRequested or nil,
+        success = success,
+        error = job.error,
+        destination = job.destination,
+        preset = job.preset,
+        watermark = job.watermark,
+        sessions = job.sessions,
+    }
+end
+
+local function rememberJob(job)
+    jobs[job.id] = job
+    jobOrder[#jobOrder + 1] = job.id
+    while #jobOrder > MAX_KEPT_JOBS do
+        local oldest = table.remove(jobOrder, 1)
+        if jobs[oldest] and jobs[oldest].state ~= "running" then
+            jobs[oldest] = nil
+        else
+            table.insert(jobOrder, 1, oldest)
+            break
+        end
+    end
+end
+
+local function isCancelled(job, scope)
+    return job.cancelRequested or (scope ~= nil and scope:isCanceled())
+end
+
+-- Runs a background job: normally one export session holding every photo, as
+-- Lightroom's own Export dialog does, so Lightroom renders them in parallel
+-- with a single progress bar. A size it cannot apply to a whole session
+-- (percentage, fractional megapixels) falls back to one session per photo.
+local function runBackgroundJob(job, prep, scope, run)
+    local photos = prep.photos
+    local groups = {}
+    if needsProportionalSize(prep.exportSettings) then
+        for _, photo in ipairs(photos) do groups[#groups + 1] = { photo } end
+    else
+        groups[1] = photos
+    end
+    job.sessions = #groups
+
+    local done = 0
+    local index = 1
+    local stoppedAt
+    for groupIndex, group in ipairs(groups) do
+        if isCancelled(job, scope) then
+            stoppedAt = groupIndex
+            break
+        end
+        local settings, settingsError = prep.exportSettings, nil
+        if #groups > 1 and prep.renumber then
+            settings, settingsError = settingsForPhoto(prep.exportSettings, group[1], index, #photos)
+        end
+        if settings then
+            local exportSession = LrExportSession {
+                photosToExport = group,
+                exportSettings = settings,
+            }
+            -- Iterating the renditions drives the export; stopIfCanceled ends it
+            -- when the progress bar is cancelled (its x button or cancel_export).
+            local rendered = readRenditions(exportSession, group, {
+                progressScope = #groups == 1 and scope or nil,
+                renderProgressPortion = 1,
+                stopIfCanceled = true,
+            }, function(key, ok, reason, path)
+                done = done + 1
+                local now = LrDate.currentTime()
+                run.lastPhotoAt = now
+                job.lastProgressAt = now
+                if ok then
+                    job.exported = job.exported + 1
+                    job.lastFile = path:match("[^/\\]+$") or path
+                elseif isCancelled(job, scope) then
+                    job.remaining[#job.remaining + 1] = key
+                else
+                    job.failed[#job.failed + 1] = { id = key, reason = reason }
+                end
+                if scope then
+                    scope:setPortionComplete(done, #photos)
+                    scope:setCaption(string.format("%d / %d", done, #photos))
+                end
+            end)
+            for _, groupPhoto in ipairs(group) do
+                local key = tostring(groupPhoto.localIdentifier)
+                if not rendered[key] then
+                    if isCancelled(job, scope) then
+                        job.remaining[#job.remaining + 1] = key
+                    elseif prep.collisionHandling == 'skip' then
+                        job.skipped = job.skipped + 1
+                    else
+                        job.failed[#job.failed + 1] = { id = key, reason = "Lightroom rendered no file" }
+                    end
+                end
+            end
+        else
+            for _, groupPhoto in ipairs(group) do
+                job.failed[#job.failed + 1] = { id = tostring(groupPhoto.localIdentifier), reason = settingsError }
+            end
+            done = done + #group
+        end
+        index = index + #group
+    end
+    if stoppedAt then
+        for groupIndex = stoppedAt, #groups do
+            for _, photo in ipairs(groups[groupIndex]) do
+                job.remaining[#job.remaining + 1] = tostring(photo.localIdentifier)
+            end
+        end
+    end
+end
+
+-- Starts one export of all photos on its own Lightroom task and returns at once
+-- with a job id; get_export_status follows it and cancel_export stops it. The
+-- export no longer depends on the tool call, so a client timeout cannot cut
+-- it short.
+local function startBackgroundExport(args, run)
+    local prep = prepareExport(args)
+    local now = LrDate.currentTime()
+    jobCounter = jobCounter + 1
+    local job = {
+        id = string.format("export-%d-%d", math.floor(now), jobCounter),
+        state = "running",
+        total = #prep.photos,
+        exported = 0,
+        skipped = 0,
+        failed = {},
+        remaining = {},
+        missing = prep.missingIds,
+        destination = prep.destination,
+        preset = presetSummary(prep.preset),
+        watermark = prep.watermark,
+        startedAt = now,
+        lastProgressAt = now,
+    }
+    rememberJob(job)
+    Log.info(string.format("Background export %s: %d photos to %s", job.id, job.total, tostring(job.destination)))
+
+    LrFunctionContext.postAsyncTaskWithContext("LightroomMCPExport", function(functionContext)
+        local scope = LrProgressScope {
+            title = string.format("Export: %d Fotos", job.total),
+            functionContext = functionContext,
+        }
+        scope:setCancelable(true)
+        job.scope = scope
+        local ok, message = LrTasks.pcall(runBackgroundJob, job, prep, scope, run)
+        if not ok then job.error = tostring(message) end
+        if job.error then
+            job.state = "failed"
+        elseif #job.remaining > 0 or isCancelled(job, scope) then
+            job.state = "cancelled"
+        else
+            job.state = "done"
+        end
+        job.finishedAt = LrDate.currentTime()
+        job.scope = nil
+        scope:done()
+        if currentRun == run then currentRun = nil end
+        Log.info(string.format("Background export %s %s: exported %d, skipped %d, failed %d, remaining %d",
+            job.id, job.state, job.exported, job.skipped, #job.failed, #job.remaining))
+    end)
+
+    local status = jobStatus(job)
+    status.started = true
+    return status
+end
+
 function ExportHandler.exportPhotos(args, context)
     local now = LrDate.currentTime()
     if currentRun and now - currentRun.lastPhotoAt < STALE_PHOTO_SECONDS then
+        if currentRun.jobId then
+            error("A background export (" .. currentRun.jobId .. ") is running; follow it with "
+                .. "get_export_status, then call again", 0)
+        end
         error("export_photos is already running; wait for it to finish, then call again")
+    end
+    if args.background ~= nil and type(args.background) ~= "boolean" then
+        error("background must be true or false", 0)
     end
     local run = { lastPhotoAt = now }
     currentRun = run
+    if args.background then
+        local ok, result = LrTasks.pcall(startBackgroundExport, args, run)
+        if not ok then
+            if currentRun == run then currentRun = nil end
+            error(result, 0)
+        end
+        if result.state == "running" then
+            run.jobId = result.job_id
+        else
+            -- The job already finished (its task ran inline); report the final state.
+            result = jobStatus(jobs[result.job_id])
+            result.started = true
+        end
+        return result
+    end
     local ok, result = LrTasks.pcall(runExport, args, context, run)
     if currentRun == run then currentRun = nil end
     if not ok then error(result, 0) end
     return result
+end
+
+local function findJob(jobId)
+    if jobId ~= nil then
+        if type(jobId) ~= "string" or jobId == "" then error("job_id must be a job id from export_photos", 0) end
+        local job = jobs[jobId]
+        if not job then
+            error("No export job '" .. jobId .. "' (jobs are forgotten when the plug-in reloads)", 0)
+        end
+        return job
+    end
+    local latest = jobOrder[#jobOrder]
+    return latest and jobs[latest] or nil
+end
+
+-- Reports a background export: by job_id, or the latest one when omitted.
+function ExportHandler.getExportStatus(args)
+    args = args or {}
+    if type(args) ~= "table" then error("arguments must be an object", 0) end
+    local job = findJob(args.job_id)
+    if not job then
+        return { running = false, message = "No background export has run since the plug-in started" }
+    end
+    return jobStatus(job)
+end
+
+-- Cancels a running background export, as the x on its progress bar does.
+-- Photos Lightroom is already rendering still finish; the rest are listed in
+-- remaining_ids.
+function ExportHandler.cancelExport(args)
+    args = args or {}
+    if type(args) ~= "table" then error("arguments must be an object", 0) end
+    local job = findJob(args.job_id)
+    if not job then error("No background export to cancel", 0) end
+    if job.state == "running" then
+        job.cancelRequested = true
+        if job.scope then job.scope:cancel() end
+        Log.info("Cancel requested for background export " .. job.id)
+    end
+    return jobStatus(job)
 end
 
 -- Lists the export presets saved on disk, including ones that cannot run over

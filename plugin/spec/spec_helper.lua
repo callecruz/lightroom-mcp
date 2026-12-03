@@ -18,10 +18,32 @@ end
 -- Install a mock `import` global. Subsequent `import 'X'` calls return the mock for X.
 -- Pure helper namespaces every spec gets unless it installs its own. lower is
 -- ASCII-only here; Lightroom's folds Unicode.
+-- A progress scope that records what it was told; cancel() marks it cancelled.
+function M.fakeProgressScope(params)
+    local scope = { params = params, cancelled = false, done_ = false, portions = {}, captions = {} }
+    function scope:setCancelable(value) self.cancelable = value end
+    function scope:isCanceled() return self.cancelled end
+    function scope:cancel() self.cancelled = true end
+    function scope:setPortionComplete(done, total) self.portions[#self.portions + 1] = { done, total } end
+    function scope:setCaption(caption) self.captions[#self.captions + 1] = caption end
+    function scope:done() self.done_ = true end
+    M.lastProgressScope = scope
+    return scope
+end
+
+-- Runs a posted task at once, so a background job finishes inside the call.
+M.inlineFunctionContext = {
+    postAsyncTaskWithContext = function(_, fn)
+        fn({ addCleanupHandler = function() end, addFailureHandler = function() end })
+    end,
+}
+
 local defaultImports = {
     LrStringUtils = { lower = string.lower },
     LrTasks = { pcall = pcall },
     LrDate = { currentTime = function() return 0 end },
+    LrFunctionContext = M.inlineFunctionContext,
+    LrProgressScope = function(params) return M.fakeProgressScope(params) end,
 }
 
 function M.installImport(modules)

@@ -209,9 +209,11 @@ The Develop toolset includes presets, settings, snapshots, virtual copies, style
 | `remove_photos_from_catalog` | Remove up to 100 specified photos from the catalog with `confirm: true` (Lightroom Classic 14.3+). Files stay on disk; catalog edits and metadata are lost. Selects in the photos' folders (All Photographs if one is not found), retrying for up to 30 s on large catalogs. Restores module, sources and surviving selection; Library remains in grid view. Include all virtual copies when removing a master. |
 | `set_color_label` | Set a red, yellow, green, blue or purple label, or clear it. |
 | `import_photos` | Import a file or folder into the catalog. A JPEG with a non-DNG raw file of exactly the same name stays the raw's sidecar unless `separate_jpegs` is set. Files already in the catalog are counted and left unchanged. |
-| `export_photos` | Export with format / quality / maximum width and height, or with a saved export preset. One export runs at a time. A photo with outdated AI settings can open Lightroom's AI Updates dialog, which blocks until dismissed. |
+| `export_photos` | Export with format / quality / maximum width and height, or with a saved export preset. One export runs at a time. A photo with outdated AI settings can open Lightroom's AI Updates dialog, which blocks until dismissed. `background: true` exports all photos in one Lightroom session (like the Export dialog: one progress bar, parallel rendering) on its own task and returns a job id at once, so a client timeout cannot cut the export short. |
 | `list_export_presets` | List saved export presets and whether `export_photos` can use them. |
 | `list_watermarks` | List saved watermarks with the id `export_photos` needs (`watermark` argument). |
+| `get_export_status` | Follow a background export started with `export_photos` `background: true` (state, exported, failed, remaining, last finished file, seconds since the last finished photo). |
+| `cancel_export` | Cancel a running background export, like the x on its progress bar. |
 | `export_photo_metadata` | Write metadata (incl. keyword paths) for many photos, or the selection, to a JSON file. |
 | `list_develop_presets` | Discover presets and plugin checkpoints by name (`query`) or exact `folder`, with `limit` (default 100) and `offset`. Returns `name`, `folder`, `scope`, `uuid`, total `count` and `has_more`; use `get_develop_preset` for `file`. |
 | `get_develop_preset` | Read settings and backing-file metadata for one exact preset. |

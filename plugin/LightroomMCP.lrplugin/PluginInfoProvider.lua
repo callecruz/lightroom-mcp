@@ -237,6 +237,8 @@ local DISPATCH = {
     export_photo_metadata = HandlerExport.exportPhotoMetadata,
     list_export_presets = HandlerExport.listExportPresets,
     list_watermarks = HandlerExport.listWatermarks,
+    get_export_status = HandlerExport.getExportStatus,
+    cancel_export = HandlerExport.cancelExport,
     get_selected_photos = HandlerSelection.getSelectedPhotos,
     -- Test-only, no matching MCP tool contract: only the raw TCP probe
     -- (manual-test.mjs / the e2e playbook) can reach it. See HandlerSelection.

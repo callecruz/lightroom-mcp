@@ -478,6 +478,222 @@ describe("HandlerExport.exportPhotos", function()
     end)
 end)
 
+describe("HandlerExport background export", function()
+    -- Installs fakes for a background run. Posted tasks wait in `posted` until
+    -- the test runs them, as Lightroom starts them after the call returns.
+    -- Renditions honour stopIfCanceled with the passed progress scope.
+    local function backgroundSetup(opts)
+        opts = opts or {}
+        local catalog = helper.fakeCatalog({ photos = opts.photos or {} })
+        local sessions = {}
+        local posted = {}
+        local scopes = {}
+        helper.installImport({
+            LrApplication = { activeCatalog = function() return catalog end },
+            LrLogger = helper.defaultLrLogger(),
+            LrFileUtils = {
+                exists = function(path) return (opts.paths or {})[path] or "directory" end,
+                createAllDirectories = function() end,
+            },
+            LrPathUtils = {},
+            LrFunctionContext = {
+                postAsyncTaskWithContext = function(_, fn)
+                    if opts.inline then
+                        fn({})
+                    else
+                        posted[#posted + 1] = fn
+                    end
+                end,
+            },
+            LrProgressScope = function(params)
+                local scope = helper.fakeProgressScope(params)
+                scopes[#scopes + 1] = scope
+                return scope
+            end,
+            LrExportSession = function(args)
+                local session = { args = args, renditionParams = {}, exported = {} }
+                sessions[#sessions + 1] = session
+                function session.doExportOnCurrentTask() session.ranOnCurrentTask = true end
+                function session.renditions(_, params)
+                    session.renditionParams[#session.renditionParams + 1] = params or false
+                    local index = 0
+                    local photos = args.photosToExport
+                    return function()
+                        local scope = params and params.progressScope
+                        if params and params.stopIfCanceled and scope and scope:isCanceled() then return nil end
+                        index = index + 1
+                        local photo = photos[index]
+                        if not photo then return nil end
+                        if opts.unrendered and opts.unrendered[tostring(photo.localIdentifier)] then
+                            index = index + 1
+                            photo = photos[index]
+                            if not photo then return nil end
+                        end
+                        local path = "/out/" .. tostring(photo.localIdentifier) .. ".jpg"
+                        return index, {
+                            photo = photo,
+                            waitForRender = function()
+                                if opts.onRender then opts.onRender(photo, scopes[#scopes]) end
+                                session.exported[#session.exported + 1] = tostring(photo.localIdentifier)
+                                return true, path
+                            end,
+                        }
+                    end
+                end
+                return session
+            end,
+        })
+        package.loaded.ExportPresets = nil
+        package.loaded.HandlerExport = nil
+        return require 'HandlerExport', sessions, posted, scopes
+    end
+
+    local function photosNamed(...)
+        local photos = {}
+        for _, id in ipairs({ ... }) do
+            photos[#photos + 1] = helper.fakePhoto({ id = id, path = "/" .. id .. ".jpg", fileName = id .. ".jpg" })
+        end
+        return photos
+    end
+
+    it("exports every photo in one session driven by its renditions", function()
+        local Handler, sessions = backgroundSetup({ photos = photosNamed("1", "2", "3"), inline = true })
+        local r = Handler.exportPhotos({ photo_ids = { "1", "2", "3" }, destination = "/out", background = true })
+        assert.are.equal(1, #sessions)
+        assert.are.equal(3, #sessions[1].args.photosToExport)
+        assert.is_nil(sessions[1].ranOnCurrentTask)
+        assert.is_true(sessions[1].renditionParams[1].stopIfCanceled)
+        assert.is_truthy(sessions[1].renditionParams[1].progressScope)
+        assert.is_true(r.started)
+        assert.are.equal("done", r.state)
+        assert.are.equal(3, r.total)
+        assert.are.equal(3, r.exported)
+        assert.is_true(r.success)
+        assert.are.equal(1, r.sessions)
+    end)
+
+    it("returns at once with a running job that get_export_status follows", function()
+        local Handler, sessions, posted = backgroundSetup({ photos = photosNamed("1", "2") })
+        local r = Handler.exportPhotos({ photo_ids = { "1", "2", "999" }, destination = "/out", background = true })
+        assert.are.equal("running", r.state)
+        assert.is_true(r.running)
+        assert.are.equal(0, r.exported)
+        assert.are.same({ "999" }, r.missing)
+        assert.is_truthy(r.job_id:match("^export%-"))
+        assert.are.equal(0, #sessions)
+
+        local status = Handler.getExportStatus({ job_id = r.job_id })
+        assert.are.equal("running", status.state)
+        assert.are.same(status, Handler.getExportStatus({}))
+
+        local ok, message = pcall(Handler.exportPhotos, { photo_ids = { "1" }, destination = "/out" })
+        assert.is_false(ok)
+        assert.is_truthy(message:find(r.job_id, 1, true))
+        assert.is_truthy(message:find("get_export_status", 1, true))
+
+        posted[1]({})
+        status = Handler.getExportStatus({ job_id = r.job_id })
+        assert.are.equal("done", status.state)
+        assert.is_false(status.running)
+        assert.are.equal(2, status.exported)
+        assert.are.equal("2.jpg", status.last_file)
+        assert.is_nil(status.seconds_since_progress)
+
+        -- The lock is free again.
+        assert.are.equal(1, Handler.exportPhotos({ photo_ids = { "1" }, destination = "/out" }).exported)
+    end)
+
+    it("cancel_export stops the session and lists the photos it did not render", function()
+        local Handler, _, posted, scopes = backgroundSetup({
+            photos = photosNamed("1", "2", "3", "4"),
+            onRender = function(photo, _)
+                if tostring(photo.localIdentifier) == "2" then
+                    local status = require('HandlerExport').cancelExport({})
+                    assert.is_true(status.cancel_requested)
+                end
+            end,
+        })
+        local r = Handler.exportPhotos({ photo_ids = { "1", "2", "3", "4" }, destination = "/out", background = true })
+        posted[1]({})
+        assert.is_true(scopes[1].cancelled)
+        assert.is_true(scopes[1].done_)
+        local status = Handler.getExportStatus({ job_id = r.job_id })
+        assert.are.equal("cancelled", status.state)
+        assert.are.equal(2, status.exported)
+        assert.are.same({ "3", "4" }, status.remaining_ids)
+        assert.is_nil(status.failed)
+    end)
+
+    it("cancelling before the task starts exports nothing", function()
+        local Handler, sessions, posted = backgroundSetup({ photos = photosNamed("1", "2") })
+        local r = Handler.exportPhotos({ photo_ids = { "1", "2" }, destination = "/out", background = true })
+        Handler.cancelExport({ job_id = r.job_id })
+        posted[1]({})
+        local status = Handler.getExportStatus({ job_id = r.job_id })
+        assert.are.equal("cancelled", status.state)
+        assert.are.equal(0, status.exported)
+        assert.are.same({ "1", "2" }, status.remaining_ids)
+        assert.are.equal(0, #sessions)
+    end)
+
+    it("counts a photo Lightroom skipped as an existing file", function()
+        local Handler = backgroundSetup({ photos = photosNamed("1", "2", "3"), inline = true, unrendered = { ["2"] = true } })
+        local r = Handler.exportPhotos({ photo_ids = { "1", "2", "3" }, destination = "/out", background = true,
+            on_existing = "skip" })
+        assert.are.equal("done", r.state)
+        assert.are.equal(2, r.exported)
+        assert.are.equal(1, r.skipped)
+    end)
+
+    it("reports a photo Lightroom did not render when not skipping", function()
+        local Handler = backgroundSetup({ photos = photosNamed("1", "2"), inline = true, unrendered = { ["2"] = true } })
+        local r = Handler.exportPhotos({ photo_ids = { "1", "2" }, destination = "/out", background = true })
+        assert.are.equal("done", r.state)
+        assert.is_false(r.success)
+        assert.are.same({ { id = "2", reason = "Lightroom rendered no file" } }, r.failed)
+    end)
+
+    it("refuses photos_per_session and a non-boolean background before exporting", function()
+        local Handler, sessions = backgroundSetup({ photos = photosNamed("1"), inline = true })
+        assert.has_error(function()
+            Handler.exportPhotos({ photo_ids = { "1" }, destination = "/out", background = true, photos_per_session = 5 })
+        end, "photos_per_session does not apply with background: Lightroom exports all photos in one session")
+        assert.has_error(function()
+            Handler.exportPhotos({ photo_ids = { "1" }, destination = "/out", background = "yes" })
+        end, "background must be true or false")
+        assert.are.equal(0, #sessions)
+        -- A refused call leaves no lock behind.
+        assert.are.equal("done", Handler.exportPhotos({ photo_ids = { "1" }, destination = "/out", background = true }).state)
+    end)
+
+    it("falls back to one session per photo for a percentage size", function()
+        local photos = photosNamed("1", "2")
+        for _, photo in ipairs(photos) do
+            local original = photo.getRawMetadata
+            photo.getRawMetadata = function(self, key)
+                if key == "croppedDimensions" then return { width = 4000, height = 3000 } end
+                return original(self, key)
+            end
+        end
+        local Handler, sessions = backgroundSetup({ photos = photos, inline = true })
+        local r = Handler.exportPhotos({ photo_ids = { "1", "2" }, destination = "/out", background = true,
+            settings = { size_doConstrain = true, size_resizeType = "percentage", size_percentage = 50 } })
+        assert.are.equal(2, #sessions)
+        assert.are.equal(2, r.sessions)
+        assert.are.equal(2, r.exported)
+        assert.are.equal(2000, sessions[1].args.exportSettings.LR_size_maxWidth)
+    end)
+
+    it("reports no job before any background export and refuses an unknown job id", function()
+        local Handler = backgroundSetup({})
+        assert.are.same({ running = false, message = "No background export has run since the plug-in started" },
+            Handler.getExportStatus({}))
+        assert.has_error(function() Handler.getExportStatus({ job_id = "export-1-1" }) end,
+            "No export job 'export-1-1' (jobs are forgotten when the plug-in reloads)")
+        assert.has_error(function() Handler.cancelExport({}) end, "No background export to cancel")
+    end)
+end)
+
 describe("HandlerExport.exportPhotoMetadata", function()
     local JSON = require 'JSON'
     local createdDirs

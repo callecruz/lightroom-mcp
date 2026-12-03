@@ -48,6 +48,8 @@ const EXPECTED_TOOL_NAMES = [
   'export_photos',
   'export_photo_metadata',
   'list_export_presets',
+  'get_export_status',
+  'cancel_export',
   'list_watermarks',
   'list_develop_presets',
   'get_develop_preset',
@@ -108,8 +110,8 @@ describe('TOOL_DEFINITIONS', () => {
     }
   });
 
-  it('contains exactly 73 tools', () => {
-    expect(TOOL_DEFINITIONS).toHaveLength(73);
+  it('contains exactly 75 tools', () => {
+    expect(TOOL_DEFINITIONS).toHaveLength(75);
   });
 
   it('replaces the separate rating and flag tools', () => {
@@ -328,6 +330,8 @@ describe('tool required fields', () => {
     'list_keywords',
     'list_export_presets',
     'list_watermarks',
+    'get_export_status',
+    'cancel_export',
     'list_develop_presets',
     'get_develop_preset',
     'delete_masks',

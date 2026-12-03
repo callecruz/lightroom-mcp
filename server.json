@@ -6,12 +6,12 @@
     "url": "https://github.com/Automaat/lightroom-mcp",
     "source": "github"
   },
-  "version": "0.27.92",
+  "version": "0.27.93",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@mskalski/lightroom-mcp",
-      "version": "0.27.92",
+      "version": "0.27.93",
       "transport": {
         "type": "stdio"
       },

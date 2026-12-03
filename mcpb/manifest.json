@@ -3,7 +3,7 @@
   "name": "lightroom-mcp",
   "display_name": "Lightroom Classic",
   "icon": "icon.png",
-  "version": "0.27.92",
+  "version": "0.27.93",
   "description": "Bridge Claude to Adobe Lightroom Classic — search, organize, develop, export.",
   "long_description": "Connects Claude to a running Adobe Lightroom Classic instance via a bundled Lua plugin. Tools cover catalog search, collections, ratings, keywords, develop presets and settings, import and export. The Lightroom plugin is auto-installed into Lightroom's Modules folder on first run; restart Lightroom once after install to load it.",
   "author": {
@@ -168,6 +168,14 @@
     {
       "name": "list_watermarks",
       "description": "List saved watermarks for export."
+    },
+    {
+      "name": "get_export_status",
+      "description": "Follow a background export (exported, failed, remaining, current file)."
+    },
+    {
+      "name": "cancel_export",
+      "description": "Cancel a running background export."
     },
     {
       "name": "export_photo_metadata",

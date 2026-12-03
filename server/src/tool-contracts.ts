@@ -1273,7 +1273,7 @@ export const TOOL_CONTRACTS: ToolContract[] = [
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
     luaHandler: "HandlerExport.exportPhotos",
     description:
-      "Export photos, optionally with a saved export preset; format/quality/width/height override only those preset settings, and settings overrides any other listed export-dialog value. Skips the preset's collision prompt and after-export action. A photo with outdated AI settings can open Lightroom's AI Updates dialog, which blocks until dismissed. Returns success, exported and skipped counts, failed, missing IDs, destination, preset, watermark, complete and remaining_ids to retry.",
+      "Export photos, optionally with a saved export preset; format/quality/width/height and settings override only those preset values. Never prompts about existing files; skips the after-export action. Outdated AI settings can open Lightroom's AI Updates dialog, which blocks until dismissed. Returns exported/skipped counts, failed, missing, complete, remaining_ids. background: true returns a job_id at once (get_export_status).",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -1317,7 +1317,12 @@ export const TOOL_CONTRACTS: ToolContract[] = [
           type: "integer",
           minimum: 1,
           maximum: 50,
-          description: "Photos Lightroom renders together (default 1); more is faster but cancel waits for the group",
+          description: "Photos Lightroom renders together (default 1); more is faster but cancel waits for the group. Not with background",
+        },
+        background: {
+          type: "boolean",
+          description:
+            "One Lightroom export session for all photos, like the Export dialog, on its own task; not cut short when the call ends",
         },
         watermark: {
           type: ["string", "boolean"],
@@ -1335,6 +1340,38 @@ export const TOOL_CONTRACTS: ToolContract[] = [
       },
       required: ["photo_ids"],
       anyOf: [{ required: ["destination"] }, { required: ["export_preset"] }],
+    },
+  },
+  {
+    name: "get_export_status",
+    toolset: "core",
+    title: "Get export status",
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    luaHandler: "HandlerExport.getExportStatus",
+    description:
+      "State, counts, failed and remaining_ids of a background export (default latest). High seconds_since_progress: a dialog may wait for a click.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        job_id: { type: "string", minLength: 1, description: "From export_photos" },
+      },
+    },
+  },
+  {
+    name: "cancel_export",
+    toolset: "core",
+    title: "Cancel export",
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    luaHandler: "HandlerExport.cancelExport",
+    description:
+      "Cancel a background export (default latest); unfinished photos go to remaining_ids.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        job_id: { type: "string", minLength: 1, description: "From export_photos" },
+      },
     },
   },
   {
